@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Physics Graph - Collapsible Settings Panel</title>
+    <script>
+        window.MathJax = {
+            tex: { inlineMath: [['$', '$']], displayMath: [['$$', '$$']], processEscapes: true },
+            options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre'] },
+            startup: {
+                ready() { MathJax.startup.defaultReady(); MathJax.startup.promise.then(() => buildGraph()); }
+            }
+        };
+    </script>
+    <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+
+    <style>
+        iframe, .content {
+            width: 100vw;
+            height: 100vh;
+            border: none;
+        }
+        :root {
+            --bg-color: #0b0f19; --card-bg: #1e293b; --text-main: #f8fafc; --text-muted: #94a3b8; --accent-color: #38bdf8;
+            --color-domain: #10b981; --color-variable: #3b82f6; --color-concept: #8b5cf6; 
+            --color-derivation: #ef4444; --color-dependency: #f59e0b;
+        }
+
+        body { margin: 0; background-color: var(--bg-color); color: var(--text-main); font-family: sans-serif; overflow: hidden; width: 100vw; height: 100vh; }
+
+        /* LOADING SCREEN */
+        #loading-screen { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background-color: var(--bg-color); z-index: 1000; display: flex; flex-direction: column; justify-content: center; align-items: center; transition: opacity 0.8s ease; }
+        .spinner { width: 50px; height: 50px; border: 4px solid rgba(255,255,255,0.1); border-top-color: var(--accent-color); border-radius: 50%; animation: spin 1s linear infinite; margin-bottom: 20px;}
+        @keyframes spin { to { transform: rotate(360deg); } }
+
+        /* NÚT BÁNH RĂNG CÀI ĐẶT (GEAR TOGGLE BUTTON) */
+        #settings-toggle {
+            position: absolute; top: 20px; right: 20px; z-index: 101;
+            background: rgba(30, 41, 59, 0.9); color: var(--text-main);
+            border: 1px solid rgba(255, 255, 255, 0.1); backdrop-filter: blur(8px);
+            width: 42px; height: 42px; border-radius: 50%; font-size: 1.4rem;
+            cursor: pointer; display: flex; align-items: center; justify-content: center;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.4); transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            user-select: none; -webkit-user-select: none;
+        }
+        #settings-toggle:hover { border-color: var(--accent-color); color: var(--accent-color); transform: rotate(45deg); }
+        #settings-toggle.active { background: var(--accent-color); color: var(--bg-color); border-color: var(--accent-color); transform: rotate(90deg); }
+
+        /* BẢNG CÀI ĐẶT BỘ LỌC (SETTINGS PANEL) */
+        #settings-panel { 
+            position: absolute; top: 75px; right: 20px; z-index: 100; 
+            background: rgba(30, 41, 59, 0.95); padding: 20px; border-radius: 12px; 
+            border: 1px solid rgba(255, 255, 255, 0.1); backdrop-filter: blur(8px); width: 250px; 
+            box-shadow: 0 10px 25px rgba(0,0,0,0.5); transform-origin: top right;
+            transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.25s, visibility 0.25s;
+        }
+        /* Class ẩn panel bằng Scale & Opacity */
+        #settings-panel.collapsed { transform: scale(0.85); opacity: 0; visibility: hidden; pointer-events: none; }
+
+        #settings-panel h3 { margin: 0 0 15px 0; font-size: 1.1rem; color: var(--accent-color); border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 8px;}
+        .filter-item { display: flex; align-items: center; margin-bottom: 10px; cursor: pointer; font-size: 0.9rem; user-select: none;}
+        .filter-item input { margin-right: 10px; accent-color: var(--accent-color); cursor: pointer; }
+        .color-dot { width: 12px; height: 12px; border-radius: 3px; margin-right: 8px; }
+
+        #graph-container { position: relative; width: 100%; height: 100%; cursor: grab; opacity: 0; transition: opacity 1s ease; }
+        #graph-container:active { cursor: grabbing; }
+
+        #zoom-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; transform-origin: 0 0; }
+        #link-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 1; overflow: visible; }
+        .link { stroke-width: 2px; transition: stroke 0.3s ease, opacity 0.5s ease; stroke-linecap: round; }
+        #node-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 2; pointer-events: none; }
+
+        /* DYNAMIC NODE CARD */
+        .node-card {
+            position: absolute; background-color: var(--card-bg); border: 1px solid rgba(255,255,255,.1); border-radius: 10px;
+            min-width: 180px; max-width: 250px; height: max-content; padding: 15px; 
+            display: flex; flex-direction: column; align-items: center;
+            cursor: pointer; pointer-events: auto; box-shadow: 0 4px 6px rgba(0,0,0,0.3); transform: translate(-50%, -50%);
+            transition: opacity 0.6s, visibility 0.6s, background-color 0.3s, border-color 0.3s, max-width 0.4s, min-width 0.4s;
+        }
+        .node-card:hover { border-color: var(--accent-color); }
+        .node-card.expanded {
+            max-width: 450px; min-width: 380px; z-index: 10; border-color: var(--accent-color);
+            background-color: #1a2436; cursor: default; align-items: flex-start;
+            box-shadow: 0 15px 30px rgba(0,0,0,0.6);
+        }
+        .hidden-element { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }
+
+        .card-top { font-size: 0.95rem; font-weight: 600; color: var(--text-muted); text-align: center; width: 100%; margin-bottom: 8px;}
+        .node-card.expanded .card-top { font-size: 1.3rem; color: var(--text-main); text-align: left; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 8px; margin-bottom: 15px;}
+        
+        /* CAROUSEL (BANNER) */
+        .carousel-container { position: relative; width: 100%; overflow: hidden; touch-action: pan-y; }
+        .carousel-track { display: flex; transition: transform 0.4s cubic-bezier(0.25, 1, 0.5, 1); width: 100%; align-items: flex-start; }
+        .carousel-slide { min-width: 100%; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; }
+        .node-card.expanded .carousel-slide { align-items: flex-start; }
+
+        .card-formula { font-size: 1.1rem; color: var(--accent-color); margin: 5px 0;}
+        .node-card.expanded .card-formula { font-size: 1.4rem; margin-bottom: 15px; width: 100%; text-align: center; }
+        
+        .card-details { display: none; width: 100%; font-size: 0.9rem; color: #cbd5e1; }
+        .node-card.expanded .card-details { display: block; }
+        .param-list { list-style: none; padding-left: 0; margin-top: 5px;}
+        .param-list li { margin-bottom: 8px; padding-left: 12px; border-left: 2px solid var(--accent-color); line-height: 1.4;}
+
+        .carousel-btn {
+            position: absolute; top: 15px; background: rgba(0,0,0,0.4); color: white; border: none; 
+            border-radius: 50%; width: 28px; height: 28px; cursor: pointer; z-index: 10; display: none;
+            align-items: center; justify-content: center; font-size: 0.8rem; transition: background 0.2s;
+        }
+        .carousel-btn:hover { background: var(--accent-color); }
+        .carousel-btn.prev { left: 0px; }
+        .carousel-btn.next { right: 0px; }
+        .node-card.expanded .carousel-btn { display: flex; top: 10px;}
+
+        .carousel-dots { display: flex; justify-content: center; gap: 6px; width: 100%; margin-top: 12px; }
+        .dot { width: 6px; height: 6px; border-radius: 50%; background: #475569; cursor: pointer; transition: 0.3s; }
+        .dot.active { background: var(--accent-color); transform: scale(1.3);}
+    </style>
+</head>
+<body>
+
+    <div id="loading-screen">
+        <div class="spinner"></div>
+        <h2 style="color: var(--accent-color); margin-bottom: 5px;">Hệ thống đang Auto-Build Graph</h2>
+        <p style="color: var(--text-muted); font-size: 0.9rem;">Tính toán ma trận liên kết & tự động phân bổ layout...</p>
+    </div>
+
+    <button id="settings-toggle" title="Cài đặt bộ lọc">&#9881;</button>
+
+    <div id="settings-panel" class="collapsed">
+        <h3>Bộ lọc liên kết</h3>
+        <label class="filter-item"><input type="checkbox" value="Domain" checked><div class="color-dot" style="background:var(--color-domain)"></div>Cùng lĩnh vực (Domain)</label>
+        <label class="filter-item"><input type="checkbox" value="Variable" checked><div class="color-dot" style="background:var(--color-variable)"></div>Chung đại lượng (Variable)</label>
+        <label class="filter-item"><input type="checkbox" value="Concept" checked><div class="color-dot" style="background:var(--color-concept)"></div>Chung bản chất (Concept)</label>
+        <label class="filter-item"><input type="checkbox" value="Derivation" checked><div class="color-dot" style="background:var(--color-derivation)"></div>Suy ra từ nhau (Derivation)</label>
+        <label class="filter-item"><input type="checkbox" value="Dependency" checked><div class="color-dot" style="background:var(--color-dependency)"></div>Phụ thuộc (Dependency)</label>
+    </div>
+
+    <div id="graph-container">
+        <div id="zoom-layer">
+            <svg id="link-layer"></svg>
+            <div id="node-layer"></div>
+        </div>
+    </div>
+
+    <script>
+    const formulasData = [
+        {
+            id : "mass_density",
+            Domain: ["mechanics"],
+            Variable: ["Mass", "Density", "Volume"],
+            Concept: ["Matter Property"],
+            Derivation: [], Dependency: [],
+            title: "Khối lượng & Khối lượng riêng",
+            variants: [
+                {
+                    math: "$$m = D \\cdot V$$",
+                    params: [
+                        { symbol: "$m$", desc: "Khối lượng", unit: "kg" },
+                        { symbol: "$D$", desc: "Khối lượng riêng", unit: "kg/m³" },
+                        { symbol: "$V$", desc: "Thể tích", unit: "m³" }
+                    ]
+                },
+                {
+                    math: "$$m = \\rho \\cdot V$$",
+                    params: [
+                        { symbol: "$m$", desc: "Khối lượng", unit: "kg" },
+                        { symbol: "$\\rho$", desc: "Khối lượng riêng (ký hiệu khác)", unit: "kg/m³" },
+                        { symbol: "$V$", desc: "Thể tích", unit: "m³" }
+                    ]
+                }
+            ]
+        },
+        {
+            id : "coulomb_law",
+            Domain: ["electrostatics"],
+            Variable: ["Newton", "Coulomb", "Meter", "Coulomb Const"],
+            Concept: ["Force", "Inverse Square Law"],
+            Derivation: [], Dependency: [],
+            title: "Định luật Coulomb",
+            variants: [
+                {
+                    math: "$$F = k\\frac{|q_1 q_2|}{\\varepsilon r^2}$$",
+                    params: [
+                        { symbol: "$F$", desc: "Lực tương tác", unit: "N" },
+                        { symbol: "$k$", desc: "Hằng số tĩnh điện ($9\\times 10^9$)", unit: "N·m²/C²" },
+                        { symbol: "$q_1, q_2$", desc: "Điện tích", unit: "C" },
+                        { symbol: "$\\varepsilon$", desc: "Hằng số điện môi", unit: "-" },
+                        { symbol: "$r$", desc: "Khoảng cách", unit: "m" }
+                    ]
+                },
+                {
+                    math: "$$F = \\frac{1}{4\\pi\\varepsilon_0}\\frac{|q_1 q_2|}{\\varepsilon r^2}$$",
+                    params: [
+                        { symbol: "$F$", desc: "Lực tương tác", unit: "N" },
+                        { symbol: "$\\varepsilon_0$", desc: "Hằng số điện (Độ thẩm thấu chân không)", unit: "C²/N·m²" },
+                        { symbol: "$q_1, q_2$", desc: "Điện tích", unit: "C" },
+                        { symbol: "$\\varepsilon$", desc: "Hằng số điện môi", unit: "-" },
+                        { symbol: "$r$", desc: "Khoảng cách", unit: "m" }
+                    ]
+                }
+            ]
+        },
+        {
+            id : "newton_2",
+            Domain: ["mechanics"],
+            Variable: ["Mass", "Newton", "Acceleration"],
+            Concept: ["Force", "Dynamics"],
+            Derivation: [], Dependency: ["mass_density"],
+            title: "Định luật 2 Newton",
+            variants: [
+                {
+                    math: "$$\\vec{F} = m \\cdot \\vec{a}$$",
+                    params: [
+                        { symbol: "$\\vec{F}$", desc: "Tổng hợp lực", unit: "N" },
+                        { symbol: "$m$", desc: "Khối lượng", unit: "kg" },
+                        { symbol: "$\\vec{a}$", desc: "Gia tốc", unit: "m/s²" }
+                    ]
+                }
+            ]
+        }
+    ];
+
+    const weightRules = { Domain: 0.7, Variable: 0.4, Concept: 0.6, Derivation: 1.0, Dependency: 0.8 };
+    const linkColorMap = { Domain: "var(--color-domain)", Variable: "var(--color-variable)", Concept: "var(--color-concept)", Derivation: "var(--color-derivation)", Dependency: "var(--color-dependency)" };
+
+    let generatedLinks = [];
+    let activeNodeId = null;
+    let currentZoomScale = 1;
+    let viewWidth = window.innerWidth;
+    let viewHeight = window.innerHeight;
+    const zoom = d3.zoom().scaleExtent([0.1, 3]).on("zoom", handleZoom);
+
+    function generateAutoLinks() {
+        let links = [];
+        for (let i = 0; i < formulasData.length; i++) {
+            for (let j = i + 1; j < formulasData.length; j++) {
+                let n1 = formulasData[i], n2 = formulasData[j], linkWeights = {};
+                Object.keys(weightRules).forEach(category => {
+                    let overlap = 0;
+                    if (Array.isArray(n1[category]) && Array.isArray(n2[category])) overlap = n1[category].filter(x => n2[category].includes(x)).length;
+                    else if (Array.isArray(n1[category]) && n1[category].includes(n2.id)) overlap = 1;
+                    else if (Array.isArray(n2[category]) && n2[category].includes(n1.id)) overlap = 1;
+                    if (overlap > 0) linkWeights[category] = overlap * weightRules[category];
+                });
+                if (Object.keys(linkWeights).length > 0) links.push({ source: n1.id, target: n2.id, weights: linkWeights });
+            }
+        }
+        return links;
+    }
+
+    function buildGraph() {
+        generatedLinks = generateAutoLinks();
+
+        const nodeLayer = d3.select("#node-layer");
+        nodeLayer.selectAll(".node-card").data(formulasData).enter().append("div")
+            .attr("class", "node-card")
+            .attr("id", d => `node-${d.id}`)
+            .html(d => {
+                const hasMultiple = d.variants.length > 1;
+                const slidesHTML = d.variants.map((v, i) => `
+                    <div class="carousel-slide" data-index="${i}">
+                        <div class="card-formula">${v.math}</div>
+                        <div class="card-details">
+                            <strong>Đại lượng:</strong>
+                            <ul class="param-list">
+                                ${v.params.map(p => `<li><strong>${p.symbol}</strong>: ${p.desc} (${p.unit})</li>`).join('')}
+                            </ul>
+                        </div>
+                    </div>
+                `).join('');
+
+                const navHTML = hasMultiple ? `
+                    <button class="carousel-btn prev" onclick="moveCarousel('${d.id}', -1, event)">&#10094;</button>
+                    <button class="carousel-btn next" onclick="moveCarousel('${d.id}', 1, event)">&#10095;</button>
+                    <div class="carousel-dots">
+                        ${d.variants.map((_, i) => `<span class="dot ${i===0?'active':''}" onclick="goToCarousel('${d.id}', ${i}, event)"></span>`).join('')}
+                    </div>
+                ` : '';
+
+                return `
+                    <div class="card-top">${d.title}</div>
+                    <div class="carousel-container" id="carousel-${d.id}" data-current="0" data-total="${d.variants.length}">
+                        <div class="carousel-track" style="transform: translateX(0%);">${slidesHTML}</div>
+                        ${navHTML}
+                    </div>
+                `;
+            })
+            .on("click", (event, d) => { event.stopPropagation(); handleNodeInteraction(d); });
+
+        MathJax.typesetPromise().then(() => {
+            formulasData.forEach(d => {
+                const el = document.getElementById(`node-${d.id}`);
+                d.actualWidth = el.offsetWidth || 200;
+                d.actualHeight = el.offsetHeight || 150;
+                d.radius = Math.sqrt(d.actualWidth*d.actualWidth + d.actualHeight*d.actualHeight) / 2 + 15;
+            });
+
+            const simulation = d3.forceSimulation(formulasData)
+                .force("link", d3.forceLink(generatedLinks).id(d => d.id).distance(280))
+                .force("charge", d3.forceManyBody().strength(-1000))
+                .force("center", d3.forceCenter(viewWidth / 2, viewHeight / 2))
+                .force("collide", d3.forceCollide().radius(d => d.radius).iterations(4));
+
+            for (let i = 0; i < 300; ++i) simulation.tick();
+            simulation.stop(); 
+            formulasData.forEach(d => { d.fixedX = d.x; d.fixedY = d.y; });
+
+            initUI();
+            setupTouchSwipe();
+        });
+    }
+
+    function initUI() {
+        d3.select("#graph-container").call(zoom);
+        const svg = d3.select("#link-layer");
+        svg.selectAll(".link").data(generatedLinks).enter().append("line")
+            .attr("class", "link")
+            .attr("id", d => `link-${d.source.id}-${d.target.id}`)
+            .attr("x1", d => d.source.x).attr("y1", d => d.source.y)
+            .attr("x2", d => d.target.x).attr("y2", d => d.target.y);
+
+        formulasData.forEach(d => { d3.select(`#node-${d.id}`).style("left", d.x + "px").style("top", d.y + "px"); });
+
+        // LOGIC TOGGLE PANEL CÀI ĐẶT
+        const toggleBtn = document.getElementById("settings-toggle");
+        const panel = document.getElementById("settings-panel");
+        
+        toggleBtn.addEventListener("click", (e) => {
+            e.stopPropagation(); // Không cho nổi bọt lên graph-container làm reset state
+            const isCollapsed = panel.classList.toggle("collapsed");
+            toggleBtn.classList.toggle("active", !isCollapsed);
+        });
+
+        panel.addEventListener("click", (e) => {
+            e.stopPropagation(); // Tránh việc click vào bên trong panel làm đóng node đang chọn
+        });
+
+        document.querySelectorAll("#settings-panel input").forEach(input => {
+            input.addEventListener("change", () => { calculateLinkWeights(); updateLinksVisibility(); });
+        });
+        
+        document.getElementById('graph-container').addEventListener('click', resetGraphState);
+
+        calculateLinkWeights();
+        setTimeout(() => {
+            document.getElementById('loading-screen').style.opacity = '0';
+            document.getElementById('graph-container').style.opacity = '1';
+            setTimeout(() => document.getElementById('loading-screen').style.display = 'none', 800);
+            updateLinksVisibility();
+            d3.select("#graph-container").transition().duration(1000).call(zoom.transform, d3.zoomIdentity.translate(0, 0).scale(0.8));
+        }, 500);
+    }
+
+    window.moveCarousel = function(nodeId, direction, event) {
+        if(event) event.stopPropagation();
+        const container = document.getElementById(`carousel-${nodeId}`);
+        const total = parseInt(container.getAttribute('data-total'));
+        if(total <= 1) return;
+        let current = parseInt(container.getAttribute('data-current'));
+        current = (current + direction + total) % total;
+        updateCarouselState(container, current);
+    };
+
+    window.goToCarousel = function(nodeId, index, event) {
+        event.stopPropagation();
+        const container = document.getElementById(`carousel-${nodeId}`);
+        updateCarouselState(container, index);
+    };
+
+    function updateCarouselState(container, index) {
+        container.setAttribute('data-current', index);
+        const track = container.querySelector('.carousel-track');
+        track.style.transform = `translateX(-${index * 100}%)`;
+        const dots = container.querySelectorAll('.dot');
+        dots.forEach((dot, i) => dot.classList.toggle('active', i === index));
+    }
+
+    function setupTouchSwipe() {
+        let touchStartX = 0; let touchEndX = 0;
+        document.addEventListener('touchstart', e => {
+            const container = e.target.closest('.carousel-container');
+            if (container) touchStartX = e.changedTouches[0].screenX;
+        }, {passive: true});
+        document.addEventListener('touchend', e => {
+            const container = e.target.closest('.carousel-container');
+            if (container) {
+                touchEndX = e.changedTouches[0].screenX;
+                if (touchEndX < touchStartX - 40) moveCarousel(container.id.replace('carousel-', ''), 1, null);
+                if (touchEndX > touchStartX + 40) moveCarousel(container.id.replace('carousel-', ''), -1, null);
+            }
+        }, {passive: true});
+    }
+
+    function calculateLinkWeights() {
+        const activeFilters = Array.from(document.querySelectorAll("#settings-panel input:checked")).map(i => i.value);
+        generatedLinks.forEach(l => {
+            let total = 0; let maxWeight = -1; let dominantType = null;
+            for (const [type, value] of Object.entries(l.weights)) {
+                if (activeFilters.includes(type)) {
+                    total += value;
+                    if (value > maxWeight) { maxWeight = value; dominantType = type; }
+                }
+            }
+            l.totalWeight = total;
+            l.displayColor = dominantType ? linkColorMap[dominantType] : "rgba(255,255,255,0.1)";
+        });
+    }
+
+    function handleZoom(event) {
+        currentZoomScale = event.transform.k;
+        d3.select("#zoom-layer").style("transform", `translate(${event.transform.x}px, ${event.transform.y}px) scale(${currentZoomScale})`);
+        updateLinksVisibility();
+    }
+
+    function updateLinksVisibility() {
+        if (activeNodeId !== null) return; 
+        d3.selectAll(".link").each(function(d) {
+            const line = d3.select(this);
+            line.style("stroke", d.displayColor);
+            if (d.totalWeight === 0) line.style("opacity", 0); 
+            else if (currentZoomScale < 0.6) {
+                if (d.totalWeight < 0.8) line.style("opacity", 0);
+                else line.style("opacity", 0.3);
+            } 
+            else line.style("opacity", 0.6);
+        });
+    }
+
+    function handleNodeInteraction(nodeData) {
+        const targetId = nodeData.id;
+        if (activeNodeId === targetId) { resetGraphState(); return; }
+        activeNodeId = targetId;
+        const centerX = viewWidth / 2;
+        const centerY = viewHeight / 2;
+        const targetCard = document.getElementById(`node-${targetId}`);
+        targetCard.classList.add("expanded");
+
+        setTimeout(() => {
+            const expWidth = targetCard.offsetWidth || 400;
+            const expHeight = targetCard.offsetHeight || 250;
+            const radialRadius = Math.sqrt(expWidth * expWidth + expHeight * expHeight); 
+
+            const relatedNodeIds = [];
+            generatedLinks.forEach(l => {
+                if (l.totalWeight > 0) {
+                    if (l.source.id === targetId) relatedNodeIds.push(l.target.id);
+                    if (l.target.id === targetId) relatedNodeIds.push(l.source.id);
+                }
+            });
+
+            const allVisibleIds = [targetId, ...relatedNodeIds];
+            let angleStep = (2 * Math.PI) / (relatedNodeIds.length || 1);
+            let currentAngle = 0;
+            const t = d3.transition().duration(700).ease(d3.easeCubicInOut);
+
+            formulasData.forEach(node => {
+                const card = d3.select(`#node-${node.id}`);
+                if (node.id === targetId) {
+                    node.currentX = centerX; node.currentY = centerY;
+                    card.classed("hidden-element", false);
+                } else if (relatedNodeIds.includes(node.id)) {
+                    node.currentX = centerX + radialRadius * Math.cos(currentAngle);
+                    node.currentY = centerY + radialRadius * Math.sin(currentAngle);
+                    currentAngle += angleStep;
+                    card.classed("hidden-element", false).classed("expanded", false);
+                } else {
+                    card.classed("hidden-element", true).classed("expanded", false);
+                }
+                card.transition(t).style("left", (node.currentX || node.fixedX) + "px").style("top", (node.currentY || node.fixedY) + "px");
+            });
+
+            generatedLinks.forEach(l => {
+                const line = d3.select(`#link-${l.source.id}-${l.target.id}`);
+                if (allVisibleIds.includes(l.source.id) && allVisibleIds.includes(l.target.id) && l.totalWeight > 0) {
+                    line.classed("hidden-element", false).style("opacity", 1)
+                        .transition(t).attr("x1", l.source.currentX).attr("y1", l.source.currentY)
+                        .attr("x2", l.target.currentX).attr("y2", l.target.currentY);
+                } else line.classed("hidden-element", true);
+            });
+            d3.select("#graph-container").transition(t).call(zoom.transform, d3.zoomIdentity.translate(0, 0).scale(1));
+        }, 20);
+    }
+
+    function resetGraphState() {
+        if (activeNodeId === null) return;
+        activeNodeId = null;
+        const t = d3.transition().duration(700).ease(d3.easeCubicInOut);
+        formulasData.forEach(node => {
+            node.currentX = node.fixedX; node.currentY = node.fixedY;
+            d3.select(`#node-${node.id}`).classed("hidden-element expanded", false).transition(t).style("left", node.fixedX + "px").style("top", node.fixedY + "px");
+        });
+        generatedLinks.forEach(l => {
+            d3.select(`#link-${l.source.id}-${l.target.id}`).classed("hidden-element", false).transition(t).attr("x1", l.source.fixedX).attr("y1", l.source.fixedY).attr("x2", l.source.fixedX).attr("y2", l.source.fixedY);
+        });
+        setTimeout(updateLinksVisibility, 700);
+    }
+    </script>
+</body>
+</html>
